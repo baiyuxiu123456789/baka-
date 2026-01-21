@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>baka文本加密器</title>
+    <style>
+        :root {
+            --primary: #1976d2;
+            --text: #1565c0;
+            --border: #90caf9;
+            --bg: #f5f9ff;
+        }
+        body {
+            font-family: Arial, sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+        h1, h2 {
+            color: var(--primary);
+        }
+        textarea {
+            width: 100%;
+            min-height: 100px;
+            padding: 10px;
+            margin-bottom: 10px;
+            border: 1px solid var(--border);
+        }
+        button {
+            background: var(--primary);
+            color: white;
+            border: none;
+            padding: 10px 15px;
+            border-radius: 4px;
+            cursor: pointer;
+            margin-right: 10px;
+            margin-bottom: 10px;
+        }
+        .status {
+            padding: 10px;
+            margin: 10px 0;
+            border-radius: 4px;
+        }
+        .success {
+            background: #e8f5e9;
+            color: #2e7d32;
+        }
+        .error {
+            background: #ffebee;
+            color: #c62828;
+        }
+    </style>
+</head>
+<body>
+    <h1>baka文本加密器</h1>
+    
+    <div>
+        <h2>加密</h2>
+        <textarea id="plaintext" placeholder="输入要加密的文本..."></textarea>
+        
+        <button onclick="generateKeyPair()">生成密钥对</button>
+        <button onclick="encryptText()">加密</button>
+        <div id="encryptStatus" class="status">准备就绪</div>
+    </div>
+    
+    <div>
+        <h2>加密结果</h2>
+        <textarea id="ciphertext" readonly></textarea>
+    </div>
+    
+    <div>
+        <h2>解密</h2>
+        <textarea id="encryptedText" placeholder="粘贴加密文本..."></textarea>
+        <textarea id="privateKey" placeholder="输入私钥..."></textarea>
+        <button onclick="decryptText()">解密</button>
+        <div id="decryptStatus" class="status">准备就绪</div>
+    </div>
+    
+    <div>
+        <h2>解密结果</h2>
+        <textarea id="decryptedText" readonly></textarea>
+    </div>
+
+    <script>
+        let currentKeyPair = null;
+        
+        // 生成密钥对
+        async function generateKeyPair() {
+            try {
+                currentKeyPair = await window.crypto.subtle.generateKey(
+                    {
+                        name: "RSA-OAEP",
+                        modulusLength: 2048,
+                        publicExponent: new Uint8Array([1, 0, 1]),
+                        hash: "SHA-256"
+                    },
+                    true,
+                    ["encrypt", "decrypt"]
+                );
+                
+                const privateKeyPem = await exportPrivateKey(currentKeyPair.privateKey);
+                document.getElementById('privateKey').value = privateKeyPem;
+                document.getElementById('encryptStatus').textContent = "密钥对已生成";
+                document.getElementById('encryptStatus').className = "status success";
+            } catch (error) {
+                console.error("密钥生成失败:", error);
+                document.getElementById('encryptStatus').textContent = "密钥生成失败: " + error.message;
+                document.getElementById('encryptStatus').className = "status error";
+            }
+        }
+        
+        // 加密文本
+        async function encryptText() {
+            const text = document.getElementById('plaintext').value;
+            if (!text) {
+                document.getElementById('encryptStatus').textContent = "请输入要加密的文本";
+                document.getElementById('encryptStatus').className = "status error";
+                return;
+            }
+            
+            if (!currentKeyPair) {
+                document.getElementById('encryptStatus').textContent = "请先生成密钥对";
+                document.getElementById('encryptStatus').className = "status error";
+                return;
+            }
+            
+            try {
+                // 生成随机AES密钥
+                const aesKey = await window.crypto.subtle.generateKey(
+                    { name: "AES-GCM", length: 256 },
+                    true,
+                    ["encrypt", "decrypt"]
+                );
+                
+                // 加密AES密钥
+                const exportedAesKey = await window.crypto.subtle.exportKey("raw", aesKey);
+                const encryptedAesKey = await window.crypto.subtle.encrypt(
+                    { name: "RSA-OAEP" },
+                    currentKeyPair.publicKey,
+                    exportedAesKey
+                );
+                
+                // 加密内容
+                const iv = window.crypto.getRandomValues(new Uint8Array(12));
+                const encodedText = new TextEncoder().encode(text);
+                const ciphertext = await window.crypto.subtle.encrypt(
+                    { name: "AES-GCM", iv: iv },
+                    aesKey,
+                    encodedText
+                );
+                
+                // 组装精简结果
+                const result = {
+                    ct: arrayBufferToBase64(ciphertext),
+                    k: arrayBufferToBase64(encryptedAesKey),
+                    i: arrayBufferToBase64(iv)
+                };
+                
+                document.getElementById('ciphertext').value = JSON.stringify(result);
+                document.getElementById('encryptStatus').textContent = "加密成功";
+                document.getElementById('encryptStatus').className = "status success";
+            } catch (error) {
+                console.error("加密失败:", error);
+                document.getElementById('encryptStatus').textContent = "加密失败: " + error.message;
+                document.getElementById('encryptStatus').className = "status error";
+            }
+        }
+        
+        // 解密文本
+        async function decryptText() {
+            const encryptedText = document.getElementById('encryptedText').value;
+            const privateKeyPem = document.getElementById('privateKey').value;
+            
+            if (!encryptedText) {
+                document.getElementById('decryptStatus').textContent = "请输入加密文本";
+                document.getElementById('decryptStatus').className = "status error";
+                return;
+            }
+            
+            if (!privateKeyPem) {
+                document.getElementById('decryptStatus').textContent = "请输入私钥";
+                document.getElementById('decryptStatus').className = "status error";
+                return;
+            }
+            
+            try {
+                const encryptedData = JSON.parse(encryptedText);
+                const privateKey = await importPrivateKey(privateKeyPem);
+                
+                // 解密AES密钥
+                const encryptedKey = base64ToArrayBuffer(encryptedData.k);
+                const rawAesKey = await window.crypto.subtle.decrypt(
+                    { name: "RSA-OAEP" },
+                    privateKey,
+                    encryptedKey
+                );
+                
+                const aesKey = await window.crypto.subtle.importKey(
+                    "raw",
+                    rawAesKey,
+                    "AES-GCM",
+                    true,
+                    ["decrypt"]
+                );
+                
+                // 解密内容
+                const iv = base64ToArrayBuffer(encryptedData.i);
+                const ciphertext = base64ToArrayBuffer(encryptedData.ct);
+                const decrypted = await window.crypto.subtle.decrypt(
+                    { name: "AES-GCM", iv: iv },
+                    aesKey,
+                    ciphertext
+                );
+                
+                document.getElementById('decryptedText').value = new TextDecoder().decode(decrypted);
+                document.getElementById('decryptStatus').textContent = "解密成功";
+                document.getElementById('decryptStatus').className = "status success";
+            } catch (error) {
+                console.error("解密失败:", error);
+                document.getElementById('decryptStatus').textContent = "解密失败: " + error.message;
+                document.getElementById('decryptStatus').className = "status error";
+            }
+        }
+        
+        // 辅助函数
+        function arrayBufferToBase64(buffer) {
+            return btoa(String.fromCharCode(...new Uint8Array(buffer)));
+        }
+        
+        function base64ToArrayBuffer(base64) {
+            const binary = atob(base64);
+            const len = binary.length;
+            const bytes = new Uint8Array(len);
+            for (let i = 0; i < len; i++) {
+                bytes[i] = binary.charCodeAt(i);
+            }
+            return bytes.buffer;
+        }
+        
+        async function exportPrivateKey(key) {
+            const exported = await window.crypto.subtle.exportKey("pkcs8", key);
+            const exportedAsString = arrayBufferToBase64(exported);
+            return `-----BEGIN PRIVATE KEY-----\n${exportedAsString}\n-----END PRIVATE KEY-----`;
+        }
+        
+        async function importPrivateKey(pem) {
+            const binaryDer = str2ab(atob(pem.replace(/(-----(BEGIN|END) PRIVATE KEY-----|\n)/g, '')));
+            return window.crypto.subtle.importKey(
+                "pkcs8",
+                binaryDer,
+                { name: "RSA-OAEP", hash: "SHA-256" },
+                true,
+                ["decrypt"]
+            );
+        }
+        
+        function str2ab(str) {
+            const buf = new ArrayBuffer(str.length);
+            const bufView = new Uint8Array(buf);
+            for (let i = 0, strLen = str.length; i < strLen; i++) {
+                bufView[i] = str.charCodeAt(i);
+            }
+            return buf;
+        }
+    </script>
+</body>
+</html>
